@@ -29,3 +29,18 @@ javac -d "$out" src/za/co/ntier/processes/WooOrderAcknowledgement.java \
   test/za/co/ntier/processes/WooOrderAcknowledgementTest.java
 java -cp "$out" za.co.ntier.processes.WooOrderAcknowledgementTest
 ```
+
+## Motorised curtains
+
+Set the following keys in the intended WooCommerce tenant or organisation. Values are exact ERP Product search keys. Confirm the items are active and stocked. The remote and hub must also be available for sale.
+
+| System Configurator key | Destination |
+| --- | --- |
+| `BM_WOO_CURTAIN_AC_MOTOR_PRODUCT` | 240 V hardwired curtain motor |
+| `BM_WOO_CURTAIN_DC_MOTOR_PRODUCT` | Rechargeable curtain motor |
+| `BM_WOO_CURTAIN_REMOTE_PRODUCT` | Alpha remote that can control both tracks independently |
+| `BM_WOO_CURTAIN_NEO_PRODUCT` | Alpha Neo hub |
+
+Add the two motors as alternatives of the active Curtain master BOM under its selectable Tubular blind control part type. Add an optional instance list attribute named `Curtain Control` to the Curtains attribute set. Use the exact Woo option labels for its three values. Run Import Product Fields From WooCommerce on Curtain and review all five saved destinations. Check the rechargeable motor's purchasing SKU and charger requirements before enabling that route.
+
+Rehearse manual, hardwired, and rechargeable configurations in TestERP. Check one selected motor per motorised track in both the saved ERP line components and the derived manufacturing BOM. Test a double curtain and an order with multiple curtain items. Expect one zero-price line per distinct new control product for the order, and no such line for Existing Alpha System. Verify the Woo and ERP totals agree, and that invalid or missing hardware setup fails before Woo acknowledgement. The four keys and curtain routing data are tenant setup and are not supplied by the bundle.

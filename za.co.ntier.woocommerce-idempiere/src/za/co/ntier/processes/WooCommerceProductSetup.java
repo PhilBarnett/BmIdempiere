@@ -31,6 +31,7 @@ import za.co.ntier.model.MzzWoocommerceMap;
 import za.co.ntier.model.MzzWoocommerceMapLine;
 import za.co.ntier.model.X_zz_woocommerce;
 import za.co.ntier.woocommerce.WcOrder;
+import za.co.ntier.woocommerce.WooCurtainControl;
 
 public class WooCommerceProductSetup extends SvrProcess {
 	private static final String ATTRIBUTE = "10000003";
@@ -40,6 +41,7 @@ public class WooCommerceProductSetup extends SvrProcess {
 	private static final String MULTI_SELECT_CHILD = "10000007";
 
 	private int productId;
+	private int organisationId;
 	private int activated;
 	private int needsReview;
 	private int existing;
@@ -63,6 +65,7 @@ public class WooCommerceProductSetup extends SvrProcess {
 		if (defaults == null) {
 			throw new AdempiereUserError("An active WooCommerce Defaults record is required.");
 		}
+		organisationId = defaults.getAD_Org_ID();
 		int wooProductId = DB.getSQLValueEx(get_TrxName(),
 				"SELECT woocommerce_key FROM zz_woocommerce_match"
 				+ " WHERE zz_woocommerce_id=? AND m_product_id=? AND IsActive='Y'",
@@ -170,6 +173,14 @@ public class WooCommerceProductSetup extends SvrProcess {
 		}
 		String label = (String) field.get("label");
 		List<Map<?, ?>> choices = fieldChoices(field);
+		if (WcOrder.isCurtainMotorPowerField(wooProductId, key)) {
+			reviewCurtainMotorPower(field, key, label, choices, partSets);
+			return;
+		}
+		if (WcOrder.isCurtainControlField(wooProductId, key)) {
+			reviewCurtainControl(field, key, label, choices, attributes);
+			return;
+		}
 		if (WcOrder.isCurtainSelector(wooProductId, key)) {
 			if (choices.isEmpty()) {
 				reportException(key, label, null, "Curtain selector has no choices");
@@ -266,6 +277,60 @@ public class WooCommerceProductSetup extends SvrProcess {
 			MzzWoocommerceMap map = proposal(field, value, null, products, "BOM component");
 			if (map != null && products.size() == 1) {
 				saveComponent(map, set, products.get(0), null, null);
+			}
+		}
+	}
+
+	private void reviewCurtainMotorPower(Map<?, ?> field, String key, String label, List<Map<?, ?>> choices,
+			List<PartSet> partSets) {
+		List<PartSet> motorSlots = partSets.stream()
+				.filter(slot -> slot.type.isUserSelect() && "Tubular blind control".equalsIgnoreCase(slot.type.getName()))
+				.toList();
+		for (Map<?, ?> choice : choices) {
+			String value = choiceLabel(choice, key);
+			MProduct motor;
+			try {
+				motor = WooCurtainControl.findMotor(getCtx(), get_TrxName(), Env.getAD_Client_ID(getCtx()),
+						organisationId, value);
+			} catch (AdempiereUserError failure) {
+				reportException(key, label, value, failure.getMessage());
+				continue;
+			}
+			if (motorSlots.size() != 1 || motorSlots.get(0).products.stream().noneMatch(p -> p.get_ID() == motor.get_ID())) {
+				reportException(key, label, value, "Configured motor is missing from the active selectable Curtain BOM slot");
+				continue;
+			}
+			MzzWoocommerceMap map = proposal(field, value, null, List.of(motor), "BOM component");
+			if (map != null) {
+				saveComponent(map, motorSlots.get(0), motor, null, null);
+			}
+		}
+	}
+
+	private void reviewCurtainControl(Map<?, ?> field, String key, String label, List<Map<?, ?>> choices,
+			List<MAttribute> attributes) {
+		List<MAttribute> targets = attributes.stream().filter(MAttribute::isActive)
+				.filter(attribute -> "Curtain Control".equals(attribute.getName())
+						&& "L".equals(attribute.getAttributeValueType())).toList();
+		for (Map<?, ?> choice : choices) {
+			String value = choiceLabel(choice, key);
+			if (targets.size() != 1) {
+				reportException(key, label, value, "Expected one active Curtain Control list attribute");
+				continue;
+			}
+			try {
+				WooCurtainControl.findAccessory(getCtx(), get_TrxName(), Env.getAD_Client_ID(getCtx()),
+						organisationId, value);
+			} catch (AdempiereUserError failure) {
+				reportException(key, label, value, failure.getMessage());
+				continue;
+			}
+			MAttribute target = targets.get(0);
+			List<MAttributeValue> values = Arrays.stream(target.getMAttributeValues())
+					.filter(v -> v.isActive() && value.equals(v.getName())).toList();
+			MzzWoocommerceMap map = proposal(field, value, null, values, "attribute value");
+			if (map != null) {
+				saveAttribute(map, target, values.get(0).get_ID());
 			}
 		}
 	}
