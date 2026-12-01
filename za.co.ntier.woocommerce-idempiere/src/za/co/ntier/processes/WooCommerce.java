@@ -46,6 +46,7 @@ public class WooCommerce extends SvrProcess {
 	private static final String PROCESSING_STATUS = "processing";
 	private static final String STAGING_WOO_HOST = "staging-online.blindmotion.com.au";
 	private static final int CURTAIN_WOO_PRODUCT_ID = 1298;
+	private static final int CURTAIN_CHECKOUT_QA_PRODUCT_ID = 9171;
 	// Temporary rehearsal for the single unpaid production WooCommerce test order.
 	private static final int LIVE_CURTAIN_QA_ORDER_ID = 10192;
 	private static final String LIVE_WOO_HOST = "online.blindmotion.com.au";
@@ -458,6 +459,7 @@ public class WooCommerce extends SvrProcess {
 			validateLiveCurtainRehearsal(order, items);
 		} else if (markedRehearsal) {
 			validateCurtainRehearsal(order, items, (String) defaults.get_Value("url"));
+			return List.of(withCurtainRehearsalProductMappings(order, items));
 		} else if (!PROCESSING_STATUS.equals(order.get("status"))) {
 			throw new AdempiereUserError("WooCommerce order " + wooCommerceOrderId + " must be in Processing status.");
 		}
@@ -530,9 +532,26 @@ public class WooCommerce extends SvrProcess {
 			throw new AdempiereUserError("Curtain QA import requires an unpaid, marked staging rehearsal that is On hold.");
 		}
 		if (!items.stream().allMatch(item -> item instanceof Map<?, ?> line
-				&& Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(line.get("product_id")))) {
+				&& (Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(line.get("product_id"))
+						|| Integer.valueOf(CURTAIN_CHECKOUT_QA_PRODUCT_ID).equals(line.get("product_id"))))) {
 			throw new AdempiereUserError("The staging QA order must contain only Custom Made Curtains.");
 		}
+	}
+
+	private static Map<?, ?> withCurtainRehearsalProductMappings(Map<?, ?> order, List<?> items) {
+		// Only the validated staging rehearsal can use the hidden checkout product
+		// as an alias for the real curtain product and its ERP mappings.
+		Map<Object, Object> mappedOrder = new LinkedHashMap<>(order);
+		mappedOrder.put("line_items", items.stream().map(item -> {
+			Map<?, ?> line = (Map<?, ?>) item;
+			if (!Integer.valueOf(CURTAIN_CHECKOUT_QA_PRODUCT_ID).equals(line.get("product_id"))) {
+				return line;
+			}
+			Map<Object, Object> mappedLine = new LinkedHashMap<>(line);
+			mappedLine.put("product_id", CURTAIN_WOO_PRODUCT_ID);
+			return mappedLine;
+		}).toList());
+		return mappedOrder;
 	}
 
 	@Override
