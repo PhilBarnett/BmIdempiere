@@ -45,10 +45,10 @@ public final class WooCurtainControl {
 		}
 		List<MProduct> products = new Query(ctx, MProduct.Table_Name,
 				"Value=? AND AD_Client_ID=? AND AD_Org_ID IN (0, ?)"
-						+ " AND ProductType='I' AND IsStocked='Y'" + (soldSeparately ? " AND IsSold='Y'" : ""), trxName)
+						+ " AND ProductType='I'" + (soldSeparately ? " AND IsSold='Y'" : ""), trxName)
 				.setParameters(searchKey, clientId, orgId).setOnlyActiveRecords(true).list();
 		if (products.size() != 1) {
-			throw new AdempiereUserError(configKey + " must resolve to one active, stocked ERP product"
+			throw new AdempiereUserError(configKey + " must resolve to one active ERP item"
 					+ (soldSeparately ? " available for sale." : "."));
 		}
 		return products.get(0);
