@@ -32,7 +32,7 @@ java -cp "$out" za.co.ntier.processes.WooOrderAcknowledgementTest
 
 ## Motorised curtains
 
-Set the following keys in the intended WooCommerce tenant or organisation. Values are exact ERP Product search keys. Confirm the items are active and stocked. The remote and hub must also be available for sale.
+Set the following keys in the intended WooCommerce tenant or organisation. Values are exact ERP Product search keys. Confirm each key resolves to one active ERP item. The remote and hub must also be available for sale. The importer accepts both stocked and non-stocked items and does not check on-hand quantities.
 
 | System Configurator key | Destination |
 | --- | --- |
