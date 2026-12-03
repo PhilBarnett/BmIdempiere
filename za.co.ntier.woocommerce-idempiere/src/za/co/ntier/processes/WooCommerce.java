@@ -31,6 +31,7 @@ import com.icoderman.woocommerce.oauth.OAuthConfig;
 import au.blindmot.model.MBldMtmInstall;
 import za.co.ntier.model.X_zz_woocommerce;
 import za.co.ntier.woocommerce.WcOrder;
+import za.co.ntier.woocommerce.WcOrder.SampleSwatchMappingError;
 
 /**
  *
@@ -45,6 +46,7 @@ public class WooCommerce extends SvrProcess {
 	private static final String PROCESSING_STATUS = "processing";
 	private static final String STAGING_WOO_HOST = "staging-online.blindmotion.com.au";
 	private static final int CURTAIN_WOO_PRODUCT_ID = 1298;
+	private static final int CURTAIN_CHECKOUT_QA_PRODUCT_ID = 9171;
 	// Temporary rehearsal for the single unpaid production WooCommerce test order.
 	private static final int LIVE_CURTAIN_QA_ORDER_ID = 10192;
 	private static final String LIVE_WOO_HOST = "online.blindmotion.com.au";
@@ -92,6 +94,8 @@ public class WooCommerce extends SvrProcess {
 				String message = failure instanceof ExistingOrder
 						? failure.getMessage()
 						: failure instanceof LineMismatch ? failure.getMessage()
+						: failure instanceof SampleSwatchMappingError
+								? "WooCommerce order " + id + ": " + failure.getMessage() + " WooCommerce unchanged."
 						: "WooCommerce order " + id + ": ERP import not confirmed. WooCommerce unchanged.";
 				report(message, failure);
 				if (wooCommerceOrderId != null || isDatabaseUnavailable(failure)) {
@@ -134,6 +138,7 @@ public class WooCommerce extends SvrProcess {
 		Trx trx = Trx.get(name, true);
 		Connection connection = null;
 		boolean committed = false;
+		String phase = "checking ERP configuration and existing order";
 		try {
 			connection = trx.getConnection();
 			PO lockedDefaults = new Query(getCtx(), X_zz_woocommerce.Table_Name,
@@ -158,6 +163,7 @@ public class WooCommerce extends SvrProcess {
 			if (!(order.get("line_items") instanceof List<?> lines) || lines.isEmpty()) {
 				throw new AdempiereUserError("Order has no WooCommerce items.");
 			}
+			phase = "saving the ERP order header";
 			WcOrder wcOrder = new WcOrder(getCtx(), name, lockedDefaults);
 			wcOrder.createOrder(order, documentNo);
 			int erpOrderId = wcOrder.getcOrderID();
@@ -165,6 +171,10 @@ public class WooCommerce extends SvrProcess {
 			int itemNumber = 0;
 			for (Object item : lines) {
 				itemNumber++;
+				phase = "mapping and saving Woo item " + itemNumber;
+				if (item instanceof Map<?, ?> line && line.get("product_id") instanceof Integer productId) {
+					phase += " (Woo product ID " + productId + ")";
+				}
 				if (!(item instanceof Map<?, ?> line) || !wcOrder.createOrderLine(line, order)) {
 					throw new AdempiereUserError("Order " + id + " failed line mapping.");
 				}
@@ -178,7 +188,9 @@ public class WooCommerce extends SvrProcess {
 				}
 				lineCount = saved;
 			}
+			lineCount += wcOrder.saveCurtainControlLines(order);
 			if (rehearsal) {
+				phase = "saving the test draft";
 				MOrder draft = new MOrder(getCtx(), wcOrder.getcOrderID(), name);
 				if (!DocAction.STATUS_Drafted.equals(draft.getDocStatus()) || ((live || sample) && lineCount != 2)) {
 					throw new AdempiereUserError("The QA order did not produce the expected draft order lines.");
@@ -187,12 +199,17 @@ public class WooCommerce extends SvrProcess {
 						: (live ? "LIVE" : "STAGING") + " CURTAIN QA - DO NOT FULFIL");
 				draft.saveEx();
 			} else {
+				phase = "creating and linking the installation";
 				createInstallation(wcOrder, name);
+				phase = "saving shipping";
 				wcOrder.createShippingCharge(order);
+				phase = "saving payment";
 				wcOrder.createPosPayment(order);
+				phase = "processing the ERP order";
 				wcOrder.completeOrder();
 				lineCount++; // The existing import always adds one shipping charge, even at $0.
 			}
+			phase = "checking saved ERP lines before commit";
 			Map<Integer, String> expectedLines = readOrderLines(erpOrderId, name);
 			if (expectedLines.size() != lineCount) {
 				throw new LineMismatch("WooCommerce order " + id + ": expected " + lineCount
@@ -201,9 +218,13 @@ public class WooCommerce extends SvrProcess {
 			}
 			// Only a confirmed commit allows Woo status or customer-facing side
 			// effects. A reported commit failure may still require reconciliation.
+			phase = "committing the ERP order";
 			commitOrder(trx, id);
 			committed = true;
 			return new OrderReceipt(erpOrderId, expectedLines);
+		} catch (RuntimeException | SQLException failure) {
+			addLog("WooCommerce order " + id + " failed while " + phase + ".");
+			throw failure;
 		} finally {
 			finishTransaction(trx, connection, committed);
 		}
@@ -301,7 +322,7 @@ public class WooCommerce extends SvrProcess {
 			List<Integer> changed = receipt.lines().keySet().stream()
 					.filter(id -> savedLines.containsKey(id) && !receipt.lines().get(id).equals(savedLines.get(id)))
 					.toList();
-			throw new LineMismatch("ERP order " + documentNo + ": missing line IDs " + missing
+			throw new ImportUnavailable("ERP order " + documentNo + ": missing line IDs " + missing
 					+ ", unexpected line IDs " + unexpected + ", changed line IDs " + changed
 					+ ". WooCommerce unchanged. Reconcile the committed ERP order before retrying.");
 		}
@@ -371,13 +392,28 @@ public class WooCommerce extends SvrProcess {
 			message += " " + failure.getMessage();
 		}
 		String sqlState = null;
+		StackTraceElement source = null;
 		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-			if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+			if (sqlState == null && cause instanceof SQLException sql && sql.getSQLState() != null) {
 				sqlState = sql.getSQLState();
-				break;
+			}
+			for (StackTraceElement frame : cause.getStackTrace()) {
+				// Report the mapping check that failed rather than the shared error factory.
+				if (frame.getClassName().equals(WcOrder.class.getName())
+						&& "curtainMappingError".equals(frame.getMethodName())) {
+					continue;
+				}
+				if (frame.getClassName().equals(WcOrder.class.getName())
+						|| frame.getClassName().equals(WooCommerce.class.getName())) {
+					if (source == null || source.getClassName().equals(WooCommerce.class.getName())) {
+						source = frame;
+					}
+					break;
+				}
 			}
 		}
-		addLog(message + " (" + kind + (sqlState == null ? "" : ", SQLState " + sqlState) + ")");
+		addLog(message + " (" + kind + (sqlState == null ? "" : ", SQLState " + sqlState)
+				+ (source == null ? "" : ", " + source) + ")");
 	}
 
 	private static final class ImportUnavailable extends SQLException {
@@ -428,6 +464,7 @@ public class WooCommerce extends SvrProcess {
 			validateLiveCurtainRehearsal(order, items);
 		} else if (markedRehearsal) {
 			validateCurtainRehearsal(order, items, (String) defaults.get_Value("url"));
+			return List.of(withCurtainRehearsalProductMappings(order, items));
 		} else if (!PROCESSING_STATUS.equals(order.get("status"))) {
 			throw new AdempiereUserError("WooCommerce order " + wooCommerceOrderId + " must be in Processing status.");
 		}
@@ -500,9 +537,26 @@ public class WooCommerce extends SvrProcess {
 			throw new AdempiereUserError("Curtain QA import requires an unpaid, marked staging rehearsal that is On hold.");
 		}
 		if (!items.stream().allMatch(item -> item instanceof Map<?, ?> line
-				&& Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(line.get("product_id")))) {
+				&& (Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(line.get("product_id"))
+						|| Integer.valueOf(CURTAIN_CHECKOUT_QA_PRODUCT_ID).equals(line.get("product_id"))))) {
 			throw new AdempiereUserError("The staging QA order must contain only Custom Made Curtains.");
 		}
+	}
+
+	private static Map<?, ?> withCurtainRehearsalProductMappings(Map<?, ?> order, List<?> items) {
+		// Only the validated staging rehearsal can use the hidden checkout product
+		// as an alias for the real curtain product and its ERP mappings.
+		Map<Object, Object> mappedOrder = new LinkedHashMap<>(order);
+		mappedOrder.put("line_items", items.stream().map(item -> {
+			Map<?, ?> line = (Map<?, ?>) item;
+			if (!Integer.valueOf(CURTAIN_CHECKOUT_QA_PRODUCT_ID).equals(line.get("product_id"))) {
+				return line;
+			}
+			Map<Object, Object> mappedLine = new LinkedHashMap<>(line);
+			mappedLine.put("product_id", CURTAIN_WOO_PRODUCT_ID);
+			return mappedLine;
+		}).toList());
+		return mappedOrder;
 	}
 
 	@Override

@@ -79,6 +79,10 @@ public final class WcOrder {
 	private static final String SINGLE_MOTOR_SIDE_FIELD = "33607f4f3c30c";
 	private static final String SHEER_MOTOR_SIDE_FIELD = "a45bb1cc8b4f2";
 	private static final String BLOCKOUT_MOTOR_SIDE_FIELD = "f5594fa1f9e6e";
+	private static final String CURTAIN_OPERATION_FIELD = "641aed8f41e6e";
+	private static final String CURTAIN_MOTORISED_OPERATION = "Alpha Motorised Operation";
+	private static final String CURTAIN_MOTOR_POWER_FIELD = "ef1a29da83cfc";
+	private static final String CURTAIN_CONTROL_FIELD = "3ed2a4e248836";
 	private static final String SHEER_HEM_FIELD = "bm_curtain_sheer_hem";
 	private static final String BLOCKOUT_HEM_FIELD = "bm_curtain_blockout_hem";
 
@@ -106,6 +110,8 @@ public final class WcOrder {
 	private Integer wooCommProductID;
 	private StringBuilder mapNotFound;
 	private final Map<String, String> curtainSelectors = new HashMap<>();
+	private final Map<Integer, MProduct> curtainControlProducts = new LinkedHashMap<>();
+	private final HashSet<String> curtainHardwareFields = new HashSet<>();
 	private int orderBpID = 0;
 	private int cOrderID = 0;
 	private int bPLocationId = 0;
@@ -428,10 +434,14 @@ public final class WcOrder {
 		{
 			return false;
 		}
+		MzzWoocommerceMapLine motor = Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(wooCommProductID)
+				? planCurtainHardware(masterZzWoocommerceMapList) : null;
 		if (Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(wooCommProductID)
 				&& DOUBLE_CURTAIN.equals(curtainSelectors.get(CURTAIN_CONFIGURATION_FIELD))) {
 			expectedItemLineCount = 2;
-			createDoubleCurtainLines(orderLine, masterZzWoocommerceMapList);
+			MOrderLine rearLine = createDoubleCurtainLines(orderLine, masterZzWoocommerceMapList);
+			verifyCurtainMotor(orderLine, motor);
+			verifyCurtainMotor(rearLine, motor);
 			return true;
 		}
 		orderLine.saveEx();
@@ -700,6 +710,7 @@ public final class WcOrder {
 			return false;
 		}
 		
+		verifyCurtainMotor(orderLine, motor);
 		//if (!orderLine.save()) {
 			//throw new IllegalStateException("Could not create Order Line");
 		//}
@@ -1863,7 +1874,18 @@ public final class WcOrder {
 				.setParameters(productId, fieldKey).setClient_ID().setOnlyActiveRecords(true).list();
 	}
 
-	private MzzWoocommerceMap sampleSwatchParent(List<MzzWoocommerceMap> maps, String fieldKey, Object label) {
+	/** An operator diagnostic containing only validated identifiers and counts. */
+	public static final class SampleSwatchMappingError extends AdempiereUserError {
+		private static final long serialVersionUID = 1L;
+
+		private SampleSwatchMappingError(String fieldKey, String detail) {
+			super("Fabric Sample WAPF field "
+					+ (fieldKey != null && fieldKey.matches("[A-Za-z0-9_-]{1,64}") ? fieldKey : "[invalid ID]")
+					+ ": " + detail);
+		}
+	}
+
+	private MzzWoocommerceMap sampleSwatchParent(List<MzzWoocommerceMap> maps, String fieldKey) {
 		boolean swatchField = maps.stream().anyMatch(map -> WOOCOMMERCE_MAP_MULTISELECT_PARENT
 				.equalsIgnoreCase(map.getzz_woocommerce_m_select_type())
 				|| WOOCOMMERCE_MAP_MULTISELECT_CHILD.equalsIgnoreCase(map.getzz_woocommerce_m_select_type()));
@@ -1885,20 +1907,20 @@ public final class WcOrder {
 				return parent;
 			}
 		}
-		throw sampleMappingError("expected one exact active multi-select parent for " + label
-				+ " [" + fieldKey + "]; found " + parents.size() + " parent candidates");
+		throw new SampleSwatchMappingError(fieldKey,
+				"expected one exact active multi-select parent; found " + parents.size() + " candidates.");
 	}
 
-	private MzzWoocommerceMap sampleSwatchChild(List<MzzWoocommerceMap> maps, String fieldKey, Object label,
-			String value) {
+	private MzzWoocommerceMap sampleSwatchChild(List<MzzWoocommerceMap> maps, String fieldKey, String value,
+			int selectionNumber) {
 		List<MzzWoocommerceMap> matches = maps.stream()
 				.filter(map -> WOOCOMMERCE_MAP_MULTISELECT_CHILD.equalsIgnoreCase(map.getzz_woocommerce_m_select_type()))
 				.filter(map -> value.equals(map.getwoocommerce_field_value())).toList();
 		if (!value.isEmpty() && matches.size() == 1 && fieldKey.equals(matches.get(0).getwoocommerce_field_key())) {
 			return matches.get(0);
 		}
-		throw sampleMappingError("expected one exact active colour mapping for " + label + " [" + fieldKey
-				+ "] = " + value + "; found " + matches.size() + " child candidates");
+		throw new SampleSwatchMappingError(fieldKey, "selection " + selectionNumber
+				+ " needs one exact active colour mapping; found " + matches.size() + " candidates.");
 	}
 
 	private record SampleColour(int productId, int partTypeId, int attributeId, int valueId) {}
@@ -1962,6 +1984,7 @@ public final class WcOrder {
 		ArrayList<MzzWoocommerceMap> masterZzWoocommerceMapListFromMeta = new ArrayList<>(); 
 		fieldValues = new LinkedHashMap<Object, Object>();
 		curtainSelectors.clear();
+		curtainHardwareFields.clear();
 		boolean foundWapfMeta = false;
 		for (LinkedHashMap<String, Object> metaItem : metaData)
 		{
@@ -1995,7 +2018,6 @@ public final class WcOrder {
 				 //Create a list of mapping object for this WC order line
 				 for(Entry<String, Object> wapfMetaItem : wapfMeta.entrySet())
 				 {
-					 System.out.println(wapfMetaItem.getValue());
 					 //Get a LinkedHashMap of all the fields and their IDs.
 					 
 					 LinkedHashMap<String, Object> fields = (LinkedHashMap<String, Object>) wapfMetaItem.getValue();
@@ -2009,6 +2031,11 @@ public final class WcOrder {
 								 LinkedHashMap<String, Object> field = (LinkedHashMap<String, Object>) fieldItem.getValue();
 									
 								 String fieldKey = (String) field.get("id");
+								 if (Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(wooCommProductID)
+										 && (CURTAIN_MOTOR_POWER_FIELD.equals(fieldKey) || CURTAIN_CONTROL_FIELD.equals(fieldKey))
+										 && !curtainHardwareFields.add(fieldKey)) {
+									 throw curtainMappingError("has a duplicate selection for " + fieldKey);
+								 }
 								 if (isCurtainSelector(wooCommProductID, fieldKey)) {
 									 if (!(field.get("value") instanceof String selection)
 											 || !isSupportedCurtainSelection(fieldKey, selection)
@@ -2020,13 +2047,17 @@ public final class WcOrder {
 								 List<MzzWoocommerceMap> sampleFieldMappings = isFabricSample()
 										 ? activeSampleFieldMappings(orderLineProductID, fieldKey) : List.of();
 									 MzzWoocommerceMap zzWoocommerceMap = isFabricSample()
-										 ? sampleSwatchParent(sampleFieldMappings, fieldKey, field.get("label")) : null;
+										 ? sampleSwatchParent(sampleFieldMappings, fieldKey) : null;
 									 if (zzWoocommerceMap == null) {
 										 zzWoocommerceMap = MzzWoocommerceMap.getMzzWoocommerceMap(
 												 orderLineProductID, fieldKey, (String) field.get("value"), ctx);
 									 }
 								 if(zzWoocommerceMap == null)
 								 {
+									 if (isFabricSample()) {
+										 throw new SampleSwatchMappingError(fieldKey,
+												 "no mapping for the submitted selector. Check this field on the order and Fabric Sample product.");
+									 }
 									 StringBuilder msg = new StringBuilder("There was no mapping record found for Woocommerce field with ID: ");
 									 msg.append(field.get("id"));
 									 msg.append(" with label: ");
@@ -2111,7 +2142,7 @@ public final class WcOrder {
 									 for(int p = 0; p < values.length; p++)
 									 {
 										 MzzWoocommerceMap zzWoocommerceMapChild = isFabricSample()
-											 ? sampleSwatchChild(sampleFieldMappings, fieldKey, field.get("label"), values[p])
+											 ? sampleSwatchChild(sampleFieldMappings, fieldKey, values[p], p + 1)
 											 : MzzWoocommerceMap.getMzzWoocommerceMapChild(orderLineProductID, fieldKey, values[p], ctx);
 										 if(zzWoocommerceMapChild != null && zzWoocommerceMapChild.isActive())//Changed 24/3/2025 to prevent NPE
 										 {
@@ -2202,6 +2233,75 @@ public final class WcOrder {
 	public void deleteOrder() {
 		order.delete(true);
 	}
+
+	public static boolean isCurtainControlField(int wooProductId, String fieldKey) {
+		return wooProductId == CURTAIN_WOO_PRODUCT_ID && CURTAIN_CONTROL_FIELD.equals(fieldKey);
+	}
+
+	public static boolean isCurtainMotorPowerField(int wooProductId, String fieldKey) {
+		return wooProductId == CURTAIN_WOO_PRODUCT_ID && CURTAIN_MOTOR_POWER_FIELD.equals(fieldKey);
+	}
+
+	private MzzWoocommerceMapLine planCurtainHardware(List<MzzWoocommerceMap> mappings) {
+		String operation = getCurtainFieldValue(mappings, CURTAIN_OPERATION_FIELD);
+		String power = getCurtainFieldValue(mappings, CURTAIN_MOTOR_POWER_FIELD);
+		String control = getCurtainFieldValue(mappings, CURTAIN_CONTROL_FIELD);
+		if (power == null && control == null && !CURTAIN_MOTORISED_OPERATION.equals(operation)
+				&& curtainHardwareFields.isEmpty()) {
+			return null;
+		}
+		if (!CURTAIN_MOTORISED_OPERATION.equals(operation) || power == null || control == null) {
+			throw curtainMappingError("requires an active motor power and control mapping for a motorised track");
+		}
+		MProduct motor = WooCurtainControl.findMotor(ctx, trxName, order.getAD_Client_ID(), order.getAD_Org_ID(), power);
+		List<MzzWoocommerceMapLine> motorDestinations = mappings.stream()
+				.filter(map -> CURTAIN_MOTOR_POWER_FIELD.equals(map.getwoocommerce_field_key()))
+				.flatMap(map -> Arrays.stream(map.getMzzWoocommerceMapLines(map.get_ID(), ctx, "", "")))
+				.filter(line -> WOOCOMMERCE_MAP_TYPE_PRODUCT_ADD.equals(line.getzz_woocommerce_map_type())).toList();
+		if (motorDestinations.size() != 1 || motorDestinations.get(0).getM_Product_Line_ID() != motor.get_ID()) {
+			throw curtainMappingError("requires one motor component destination matching " + power);
+		}
+		MProduct accessory = WooCurtainControl.findAccessory(ctx, trxName, order.getAD_Client_ID(),
+				order.getAD_Org_ID(), control);
+		if (accessory != null) {
+			curtainControlProducts.putIfAbsent(accessory.get_ID(), accessory);
+		}
+		return motorDestinations.get(0);
+	}
+
+	private void verifyCurtainMotor(MOrderLine curtain, MzzWoocommerceMapLine motor) {
+		if (motor == null) {
+			return;
+		}
+		int found = DB.getSQLValueEx(trxName,
+				"SELECT COUNT(*) FROM BLD_Line_ProductInstance WHERE BLD_Line_ProductSetInstance_ID=?"
+						+ " AND BLD_Product_PartType_ID=? AND M_Product_ID=? AND IsActive='Y'",
+				curtain.get_ValueAsInt("BLD_Line_ProductSetInstance_ID"), motor.getBLD_Product_PartType_ID(),
+				motor.getM_Product_Line_ID());
+		if (found != 1) {
+			throw curtainMappingError("ERP line " + curtain.getLine() + " is missing its selected Alpha motor");
+		}
+	}
+
+	/** The configured controls are supplied once per order, even when a curtain splits into two tracks. */
+	public int saveCurtainControlLines(Map<?, ?> wooOrder) {
+		for (MProduct product : curtainControlProducts.values()) {
+			MOrderLine line = new MOrderLine(order);
+			line.setAD_Org_ID(order.getAD_Org_ID());
+			line.setM_Warehouse_ID(order.getM_Warehouse_ID());
+			line.setM_Product_ID(product.get_ID());
+			line.setC_UOM_ID(product.getC_UOM_ID());
+			line.setC_Tax_ID(getTaxRate(wooOrder));
+			line.setQty(Env.ONE);
+			line.set_ValueOfColumn("lockprice", "Y");
+			line.setPrice(Env.ZERO);
+			line.setPriceList(Env.ZERO);
+			line.setLineNetAmt();
+			line.saveEx();
+		}
+		return curtainControlProducts.size();
+	}
+
 	public static boolean isCurtainSelector(Integer wooProductId, String fieldKey) {
 		return Integer.valueOf(CURTAIN_WOO_PRODUCT_ID).equals(wooProductId)
 				&& (CURTAIN_CONFIGURATION_FIELD.equals(fieldKey) || CURTAIN_HEADING_ARRANGEMENT_FIELD.equals(fieldKey));
@@ -2227,7 +2327,7 @@ public final class WcOrder {
 		}
 	}
 
-	private void createDoubleCurtainLines(MOrderLine frontLine, List<MzzWoocommerceMap> mappings) {
+	private MOrderLine createDoubleCurtainLines(MOrderLine frontLine, List<MzzWoocommerceMap> mappings) {
 		String sheerCollection = getCurtainFieldValue(mappings, SHEER_COLLECTION_FIELD);
 		String blockoutCollection = getCurtainFieldValue(mappings, BLOCKOUT_COLLECTION_FIELD);
 		if (sheerCollection == null || blockoutCollection == null || sheerCollection.equalsIgnoreCase(blockoutCollection)) {
@@ -2301,6 +2401,7 @@ public final class WcOrder {
 		rearLine.setPriceList(Env.ZERO);
 		rearLine.setLineNetAmt();
 		rearLine.saveEx();
+		return rearLine;
 	}
 
 	private MAttributeValue getCurtainPosition(MAttributeSet curtainAttributes, String searchKey) {
