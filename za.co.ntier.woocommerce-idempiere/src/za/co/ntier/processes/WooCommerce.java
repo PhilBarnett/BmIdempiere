@@ -398,6 +398,11 @@ public class WooCommerce extends SvrProcess {
 				sqlState = sql.getSQLState();
 			}
 			for (StackTraceElement frame : cause.getStackTrace()) {
+				// Report the mapping check that failed rather than the shared error factory.
+				if (frame.getClassName().equals(WcOrder.class.getName())
+						&& "curtainMappingError".equals(frame.getMethodName())) {
+					continue;
+				}
 				if (frame.getClassName().equals(WcOrder.class.getName())
 						|| frame.getClassName().equals(WooCommerce.class.getName())) {
 					if (source == null || source.getClassName().equals(WooCommerce.class.getName())) {
